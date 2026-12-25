@@ -1,5 +1,6 @@
 // Resolve published free-download forms without opening the console browser.
 // No page scripts run here; human checks remain a browser operation.
+import {sourceStatusError} from "./source-status.js";
 export function createFreeHostResolver({http, webURL, absolute, attribute, BrowserRequired, pause}) {
   const redirects = [301, 302, 303, 307, 308];
   const textType = response => /html|json|xml|text\//i.test(response.headers?.['content-type'] || '');
@@ -18,10 +19,11 @@ export function createFreeHostResolver({http, webURL, absolute, attribute, Brows
     webURL(url);
     const response = await http.request(url, {maxBytes: 1024 * 1024, ...options, followRedirects: false});
     stopped(options.signal);
+    if ([429, 503].includes(response.status)) throw sourceStatusError(response);
     if (options.method === 'HEAD') return response;
     if ([404, 410].includes(response.status))
       throw new Error(`Source unavailable: HTTP ${response.status}. Choose another source.`);
-    if ([401, 403, 429].includes(response.status)) throw new BrowserRequired(page);
+    if ([401, 403].includes(response.status)) throw new BrowserRequired(page);
     return response;
   }
 

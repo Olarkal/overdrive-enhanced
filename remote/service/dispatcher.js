@@ -11,7 +11,7 @@ export function createDispatcher({queue,listGames,getGame,editionsOf=game=>[game
       cover:getGame(j.gameId)?.art?.cover,format:j.artifact?.format||j.release?.format,provider:j.release?.provider,root:j.root,
       written:j.written||j.progress?.written||0,total:j.total||j.progress?.total||0,
       speed:j.bytesPerSecond||j.progress?.bytesPerSecond||0,
-      needsBrowser:j.state==='awaiting-browser',captureState:j.captureState,
+      needsBrowser:j.state==='awaiting-browser',captureState:j.captureState,error:j.error,captureError:j.captureError,
       needsConfirmation:j.captureState==='confirm',capturedFile:j.captureFile}))});
   async function execute(value) {
     const {method,args:a}=command(value);

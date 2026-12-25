@@ -2,6 +2,7 @@
 // reconstructed from the esbuild bundle in eboot.bin
 
 import { sourceKind, webURL } from './download-sources.js';
+import { sourceStatusError } from './source-status.js';
 
   var VIKING_PREFIX = "https://vikingfile.com/d/";
   // VikingFile's public file page; page mode returns it so its metadata can be read.
@@ -27,9 +28,14 @@ import { sourceKind, webURL } from './download-sources.js';
   var usableFilename = (filename) => Boolean(filename) && encodeURIComponent(filename).replace(/%[a-f0-9]{2}|./gi, "x").length <= 160 && !/[\/\\\x00-\x1f\x7f]/.test(filename) && !filename.includes("..");
   function vikingMetadata(html, expectedBytes) {
     const filename = element(html, "filename");
+    const size = /^(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$/i.exec(element(html, "size"));
+    // Some pages contain hidden alert templates even when the file is available.
+    // Only use the overload text when the metadata could not be read.
+    if ((!usableFilename(filename) || (!size && !expectedBytes)) &&
+        /server\s+overloaded/i.test(html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")))
+      throw new Error("Vikingfile reports server overload. Try again later or choose another source.");
     if (!usableFilename(filename))
       throw new Error("Vikingfile did not expose a usable filename. Enter the final file link.");
-    const size = /^(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$/i.exec(element(html, "size"));
     if (!size && !expectedBytes) throw new Error("Vikingfile did not expose a file size. Enter the final file link.");
     return { filename, expectedBytes: size ? null : expectedBytes || null, displaySize: size ? {
       value: Number(size[1]),
@@ -109,7 +115,8 @@ import { sourceKind, webURL } from './download-sources.js';
       console.log("[browser-capture] probe rejected", webURL(url).origin, JSON.stringify({ status: response.status, code,
         type: header("content-type"), length: header("content-length"), range: header("content-range"),
         expected: metadata.expectedBytes || metadata.displaySize || metadata.catalogBytes || null, reason: failures.join("; ") }));
-      throw new Error("Captured file failed validation or expired. Reopen the page and retry.");
+      if (code === "SlowDown") throw new Error("Source rate limited (SlowDown). Wait before retrying.");
+      throw sourceStatusError(response);
     }
     const disposition = response.headers?.["content-disposition"];
     if (disposition) {
@@ -129,7 +136,7 @@ import { sourceKind, webURL } from './download-sources.js';
     if (!["vikingfile.com", "vik1ngfile.site", "vik1ngf1le.online"].includes(page2.host) || !/^\/f\/[a-z0-9]{10}$/i.test(page2.path))
       throw new Error("Unsupported Vikingfile page. Enter the final file link.");
     const response = await http.request(url, { signal, maxBytes: 1024 * 1024 });
-    if (!response.ok) throw new Error(`Vikingfile metadata HTTP ${response.status}. Enter the final file link.`);
+    if (!response.ok) throw sourceStatusError(response);
     return vikingMetadata(await response.text(), release.sizeBytes);
   }
   function vikingLinkPage(release) {

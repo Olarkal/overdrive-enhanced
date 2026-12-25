@@ -16,10 +16,10 @@ async function until(predicate) {
 }
 function fixture(wait, probe, {sourceUrl=page, armed=true} = {}) {
   const files = new Map(), directories = new Set(['/data']);
-  const downloads = [], probes = [], opened = [], waits = [], captures = [], cancelled = [];
+  const downloads = [], probes = [], opened = [], waits = [], captures = [], cancelled = [], notices = [];
   const subscribers=new Set();let captureState=armed?'capturing':'queued';
   const linking={openURL(url) {opened.push(url); return true;}};
-  let finish;
+  let finish, failCapture;
   const queue = createDownloadQueue({
     fs: {
       exists: p => files.has(p) || directories.has(p),
@@ -40,10 +40,10 @@ function fixture(wait, probe, {sourceUrl=page, armed=true} = {}) {
         'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="PPSA99900.bin"'}, text: async () => 'x'};
     }},
     archives: {streams: false, supportsAsyncInspection: false, inspect: () => ({kind: null})},
-    notifications: {show() {}}, power: {keepAwake() {}},
+    notifications: {show(...args) {notices.push(args);}}, power: {keepAwake() {}},
     linking,
     browserCapture: {capture(options) {captures.push(options); return {
-      done: new Promise(resolve => {finish = resolve;}), cancel() {cancelled.push(options);},
+      done: new Promise((resolve,reject) => {finish = resolve;failCapture = reject;}), cancel() {cancelled.push(options);},
       subscribe(callback) {subscribers.add(callback);callback({state:captureState});return()=>subscribers.delete(callback);},
     };}},
     wait: async ms => {waits.push(ms); await wait?.();},
@@ -54,9 +54,9 @@ function fixture(wait, probe, {sourceUrl=page, armed=true} = {}) {
     }},
   });
   const id = queue.enqueue({id: 'PPSA99900', title: 'Fixture'}, {id: 'source', format: 'binary', filename: 'Game.bin', url: sourceUrl}, '/data');
-  return {queue, id, probes, downloads, opened, waits, captures, cancelled, linking,
+  return {queue, id, probes, downloads, opened, waits, captures, cancelled, notices, linking,
     arm(){captureState='capturing';[...subscribers].forEach(callback=>callback({state:captureState}));},
-    finish: (url = file) => finish({url})};
+    finish: (url = file) => finish({url}), failCapture: error => failCapture(error)};
 }
 
 const binaryProbe=()=>({ok:true,status:206,headers:{'content-range':'bytes 0-0/4096','content-length':'1',
@@ -185,4 +185,100 @@ test('cancelling during cooldown prevents a second probe and download', async ()
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(f.probes.length, 1);
   assert.equal(f.downloads.length, 0);
+});
+
+test('a repeated rejected candidate is not probed again, including HTML-escaped separators', async () => {
+  const f=fixture(undefined,()=>({ok:false,status:403,headers:{},text:async()=>''}));
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  const link='https://dl3.datanodes.to/d/archive/PPSA99900.7z?x=1&y=2';
+  f.finish(link.replace('&','&amp;'));
+  await until(()=>f.captures.length===2);
+  f.finish(link);
+  await until(()=>f.queue.snapshot()[0]?.captureState==='failed');
+  assert.equal(f.probes.length,1);
+  assert.equal(f.captures.length,2);
+  assert.match(f.queue.snapshot()[0].captureError,/HTTP 403/);
+  assert.equal(f.downloads.length,0);
+});
+
+test('wrong title IDs and unrelated domains are passed over without HTTP probes', async () => {
+  const f=fixture(undefined,()=>binaryProbe());
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  f.finish('https://dl3.datanodes.to/d/archive/PPSA99901.7z');
+  await until(()=>f.captures.length===2);
+  f.finish('https://unrelated.example/PPSA99900.7z');
+  await until(()=>f.captures.length===3);
+  assert.equal(f.probes.length,0);
+  f.finish();
+  await until(()=>f.downloads.length===1);
+  assert.equal(f.probes.length,1);
+  f.queue.pause(f.id);
+});
+
+test('HTTP 429 stops capture without retrying any requests', async () => {
+  const f=fixture(undefined,()=>({ok:false,status:429,headers:{'retry-after':'60'},text:async()=>''}));
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  f.finish();
+  await until(()=>f.queue.snapshot()[0]?.captureState==='failed');
+  assert.equal(f.probes.length,1);
+  assert.equal(f.captures.length,1);
+  assert.deepEqual(f.waits,[]);
+  assert.match(f.queue.snapshot()[0].captureError,/HTTP 429/);
+  assert.equal(f.notices.length,1);
+  assert.match(f.notices[0][1],/HTTP 429/);
+});
+
+test('HTTP 503 honours Retry-After when feasible and stops if the deadline cannot fit it', async () => {
+  const refuse=seconds=>({ok:false,status:503,headers:{'retry-after':String(seconds)},text:async()=>''});
+  const f=fixture(undefined,(_,__,count)=>count===1?refuse(60):binaryProbe());
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  f.finish();
+  await until(()=>f.downloads.length===1);
+  assert.deepEqual(f.waits,[60000]);
+  f.queue.pause(f.id);
+  const g=fixture(undefined,()=>refuse(3600));
+  await until(()=>g.queue.snapshot()[0]?.state==='awaiting-browser');
+  g.queue.openBrowser(g.id);
+  await until(()=>g.opened.length===1);
+  g.finish();
+  await until(()=>g.queue.snapshot()[0]?.captureState==='failed');
+  assert.deepEqual(g.waits,[]);
+  assert.equal(g.probes.length,1);
+  assert.match(g.queue.snapshot()[0].captureError,/HTTP 503/);
+});
+
+test('three distinct HTTP 403 candidates stop the automatic capture',async()=>{
+  const f=fixture(undefined,()=>({ok:false,status:403,headers:{},text:async()=>''}));
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  for(let i=0;i<3;i++){
+    f.finish('https://dl3.datanodes.to/d/archive'+i+'/PPSA99900.7z');
+    if(i<2)await until(()=>f.captures.length===i+2);
+  }
+  await until(()=>f.queue.snapshot()[0]?.captureState==='failed');
+  assert.equal(f.probes.length,3);
+  assert.match(f.queue.snapshot()[0].captureError,/HTTP 403/);
+});
+
+
+test('a scanner timeout preserves the previous concrete HTTP rejection', async()=>{
+  const f=fixture(undefined,()=>({ok:false,status:403,headers:{},text:async()=>''}));
+  await until(()=>f.queue.snapshot()[0]?.state==='awaiting-browser');
+  f.queue.openBrowser(f.id);
+  await until(()=>f.opened.length===1);
+  f.finish();
+  await until(()=>f.captures.length===2);
+  f.failCapture(new Error('No matching link found. Reopen the page and retry.'));
+  await until(()=>f.queue.snapshot()[0]?.captureState==='failed');
+  assert.match(f.queue.snapshot()[0].captureError,/HTTP 403/);
+  assert.equal(f.probes.length,1);
 });

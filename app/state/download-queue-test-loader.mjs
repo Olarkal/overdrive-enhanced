@@ -2,10 +2,17 @@
 // Just stub out native APIs.
 // For the queue itself we'll get dependencies via createDownloadQueue.
 import {dirname, resolve as resolvePath} from 'node:path';
+import {existsSync} from 'node:fs';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const react = pathToFileURL(resolvePath(here, '../../ps5-react/node_modules/react/index.js')).href;
+const reactPath = resolvePath(here, '../../ps5-react/node_modules/react/index.js');
+// These headless queue tests do not render React. A missing optional install
+// may use a test-only module which throws if a hook/render function is called.
+const reactStub = 'data:text/javascript,' + encodeURIComponent(
+  'const fail = () => { throw new Error("React UI invoked by a headless test"); }; export const useEffect=fail,useState=fail,useRef=fail,useContext=fail,createContext=fail,createElement=fail;'
+);
+const react = existsSync(reactPath) ? pathToFileURL(reactPath).href : reactStub;
 const core = 'data:text/javascript,export const FileSystem = {dataDir:"/data",exists:()=>false,readFile:()=>""};export const Http = {};export const Platform = {OS:"desktop"};export const Image = {warm:()=>{}};export const DeviceInfo = {get:()=>({})};export const Packages = {};export const Notifications = {show(){}};';
 
 export async function resolve(specifier, context, nextResolve) {
