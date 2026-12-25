@@ -35,6 +35,15 @@ jobs:
           python3 ps5-react/tools/test_network_policy.py
           python3 ps5-react/tools/test_range_416.py
 
+      - name: Set up Node for source and queue tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify browser capture and refusal handling
+        run: |
+          node --test app/state/browser-links.test.mjs app/state/browser-capture-queue.test.mjs app/state/viking-alias.test.mjs app/state/free-host-download.test.mjs app/state/filekeeper-source.test.mjs app/state/source-status.test.mjs remote/test/snapshot-errors.test.mjs
+
       - name: Install the Python dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -78,7 +87,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: Overdrive-Enhanced-1.1.9-test
+          name: Overdrive-Enhanced-1.1.9-test2
           path: |
             Overdrive.exfat
             SHA256SUMS.txt
