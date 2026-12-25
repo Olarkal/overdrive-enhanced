@@ -23,6 +23,8 @@ defaults:
 
 jobs:
   update:
+    # Test fork: do not run or publish the upstream catalog crawler.
+    if: github.repository == 'MyLuxy/overdrive'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:

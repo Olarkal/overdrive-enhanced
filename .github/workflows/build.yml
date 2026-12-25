@@ -1,13 +1,11 @@
-name: build
+name: Overdrive Enhanced - test build
 
-# Builds run only from Run workflow: a push builds nothing. Each run puts its build in a draft
-# release; publishing that draft creates its tag, and no build runs on tags, so players get the
-# very files that were tested.
+# Manual test builds only. Artifacts are available from the workflow run; no release is created.
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   ps5:
@@ -21,13 +19,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             clang-18 llvm-18 llvm-18-dev cmake ninja-build nodejs npm python3-venv \
-            zlib1g-dev build-essential pkg-config unzip zip curl zstd exfatprogs exfat-fuse
+            zlib1g-dev build-essential pkg-config unzip zip curl zstd exfatprogs exfat-fuse \
+            libcurl4-openssl-dev libssl-dev nasm lld-18
           # The build wants unversioned clang and llvm-config in --llvm.
           for tool in clang clang++ llvm-config; do
             sudo ln -sf "/usr/bin/$tool-18" "/usr/local/bin/$tool"
           done
           clang --version | head -1
           llvm-config --version
+
+      - name: Verify native downloader policy and local HTTP 416 recovery
+        env:
+          CXX: clang++-18
+        run: |
+          python3 ps5-react/tools/test_network_policy.py
+          python3 ps5-react/tools/test_range_416.py
 
       - name: Install the Python dependencies
         run: |
@@ -52,7 +58,7 @@ jobs:
           key: deps-${{ hashFiles('ps5-react/dependencies.lock.json') }}
 
       - name: Stamp the build
-        # app.log names the build that wrote it: a draft rebuilt with the same version is otherwise
+        # app.log names the build that wrote it: a test built with the same version is otherwise
         # indistinguishable from the one before it. A local build keeps the committed "dev".
         run: |
           printf 'var BUILD = { commit: "%s", built: "%s" };\n\nexport { BUILD };\n' \
@@ -66,47 +72,15 @@ jobs:
       - name: Package
         run: |
           sudo bash packaging/make-exfat.sh ps5-react/dist/PPSA99058 Overdrive.exfat OVERDRIVE
-          # The in-app updater fetches one name, for an image install: the image
-          # alone at the root of update.zip.
-          zip -q -X -j update.zip Overdrive.exfat
-          unzip -l update.zip
-          ls -l Overdrive.exfat update.zip ps5-react/dist/
+          sha256sum Overdrive.exfat > SHA256SUMS.txt
+          ls -l Overdrive.exfat SHA256SUMS.txt ps5-react/dist/
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: Overdrive
+          name: Overdrive-Enhanced-1.1.9-test
           path: |
             Overdrive.exfat
-            update.zip
+            SHA256SUMS.txt
             ps5-react/dist/PPSA99058.receipt.json
           if-no-files-found: error
-
-      - name: Draft release
-        # Only people with write access see a draft, and the in-app update feed
-        # (releases/latest) never returns one, so a test build reaches nobody else.
-        # The draft is named after app/version.js; building again replaces its files
-        # and moves it to this commit. A version already published is left alone.
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sed -n 's/.*var VERSION = "\([^"]*\)".*/\1/p' app/version.js)
-          test -n "$version" || { echo "no VERSION in app/version.js" >&2; exit 1; }
-          tag="v$version"
-          assets="Overdrive.exfat update.zip"
-          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
-            --jq ".[] | select(.tag_name == \"$tag\") | .draft")
-          case "$draft" in
-            "")
-              gh release create "$tag" $assets --draft --target "$GITHUB_SHA" \
-                --title "Overdrive $tag" --notes "Test build of $GITHUB_SHA." ;;
-            true)
-              gh release edit "$tag" --target "$GITHUB_SHA" --notes "Test build of $GITHUB_SHA."
-              gh release upload "$tag" $assets --clobber ;;
-            *)
-              echo "$tag is already published: raise the version in app/version.js" >&2
-              exit 1 ;;
-          esac
-          gh release view "$tag" --json isDraft,tagName,assets \
-            --jq '"\(.tagName) draft=\(.isDraft) " + ([.assets[] | "\(.name) \(.size)"] | join(", "))'
