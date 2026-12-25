@@ -1,3 +1,10 @@
+## Enhanced downloader test branch
+
+This fork adds a focused HTTP range-recovery improvement on top of upstream 1.1.9.
+See [the test-build notes](docs/enhanced-network.md) for the exact behavior, tests,
+and limitations. Builds are manual CI artifacts, not public releases. The app's
+original title ID, interface and catalog are unchanged.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/logo-dark.svg">

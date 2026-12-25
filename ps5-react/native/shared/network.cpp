@@ -201,6 +201,35 @@ bool accept_response(Transfer& t) {
   return false;
 }
 
+// A 416 is not necessarily congestion: inspect its unsatisfied Content-Range and the exact
+// request (including the source-relative offset). Never treat a changed size as a valid range.
+enum class Range416 { none, unknown, refused, changed, invalid };
+Range416 classify_416(const Transfer& t) {
+  if (t.status != 416 || !t.job || !t.job->ranged || t.probe) return Range416::none;
+  const auto& job = *t.job;
+  const Source* source = job.sources.empty() ? nullptr : &job.sources[t.source];
+  if (source && !source->ranged) return Range416::none;
+  const auto offset = source ? source->piece.offset : 0;
+  const auto total = source ? source->piece.size : job.total;
+  if (t.begin < offset || !t.requested || t.begin-offset >= total ||
+      t.requested > total-(t.begin-offset) || t.accepted) return Range416::invalid;
+  const auto& etag = source ? source->etag : job.etag;
+  if ((!etag.empty() && !t.etag.empty() && etag != t.etag) ||
+      (!source && !job.last_modified.empty() && !t.last_modified.empty() &&
+       job.last_modified != t.last_modified)) return Range416::changed;
+  for (const auto& [key, value] : t.response_headers) {
+    if (key != "content-range") continue;
+    std::string_view range(value);
+    if (!range.starts_with("bytes */")) return Range416::unknown;
+    range.remove_prefix(8);
+    std::uint64_t reported = 0;
+    const auto parsed = std::from_chars(range.data(), range.data()+range.size(), reported);
+    if (parsed.ec != std::errc{} || parsed.ptr != range.data()+range.size()) return Range416::unknown;
+    return reported == total ? Range416::refused : Range416::changed;
+  }
+  return Range416::unknown;
+}
+
 std::string describe(const Transfer& t) {
   if (!t.error.empty()) return t.error;
   if (t.status >= 400) return "server answered HTTP " + std::to_string(t.status);
@@ -301,10 +330,14 @@ void log_failure(const Transfer& t, unsigned attempt) {
   };
   char* effective = nullptr;
   curl_easy_getinfo(t.curl, CURLINFO_EFFECTIVE_URL, &effective);
+  const auto source_offset = t.job->sources.empty() ? 0 : t.job->sources[t.source].piece.offset;
+  const auto requested_start = t.begin >= source_offset ? std::to_string(t.begin-source_offset) : "invalid";
   const std::string line = "download range " + std::to_string(t.piece) + " attempt " + std::to_string(attempt) +
     " failed: " + describe(t) + "; HTTP " + std::to_string(t.status) + " range=" + header("content-range") +
     " length=" + header("content-length") + " etag=" + header("etag") + " encoding=" + (t.encoding.empty() ? "-" : t.encoding) +
     " retry-after=" + header("retry-after") + " accepted=" + std::to_string(t.accepted) + "/" + std::to_string(t.length) +
+    " output-offset=" + std::to_string(t.begin) + " request-start=" + requested_start +
+    " request-bytes=" + std::to_string(t.requested) +
     " url=" + (effective ? effective : "-");
   platform_log(line.c_str());
 }
@@ -659,7 +692,7 @@ struct Window {
   // `idle` counts the connections finished ranges left open, which the next transfers reuse.
   unsigned allowed = 0, in_flight = 0, refusals = 0, idle = 0;
   bool congested = false;
-  Clock::time_point grown{}, shrunk{}, paused_until{}, refused{}, next_connect{};
+  Clock::time_point grown{}, shrunk{}, paused_until{}, refused{}, next_connect{}, range_quiet_until{};
   bool open(Clock::time_point now) const { return in_flight < allowed && now >= paused_until && (idle || now >= next_connect); }
   bool cooling(Clock::time_point now) const { return refusals && now-refused < cooldown; }
   std::chrono::milliseconds gap() const {
@@ -692,7 +725,7 @@ struct Window {
   }
   void grow(Clock::time_point now, unsigned limit) {
     if (allowed >= limit || in_flight+allowed/10 < allowed || now-grown < std::chrono::seconds(1) ||
-        now-shrunk < std::chrono::seconds(3)) return;
+        now-shrunk < std::chrono::seconds(3) || now < range_quiet_until) return;
     allowed = std::min(limit, congested ? allowed+1 : allowed+std::max(2u, allowed/2));
     grown = now;
   }
@@ -703,6 +736,15 @@ struct Window {
     if (congested && now-shrunk < std::chrono::seconds(2)) return;
     allowed = std::max(1u, std::min(allowed, in_flight+1)/2);
     congested = true; shrunk = grown = now;
+  }
+  // The server refused an in-bounds range while still reporting the expected file size.
+  // Slow down, and wait for 20 quiet seconds before increasing concurrency again.
+  void range_refused(Clock::time_point now, unsigned retry_after) {
+    range_quiet_until = now+std::chrono::seconds(20);
+    const auto previous = allowed;
+    shrink(now, retry_after);
+    if (allowed != previous) platform_log(("download: " + host + " HTTP 416 window " +
+      std::to_string(previous) + " -> " + std::to_string(allowed) + "; waiting for quiet ranges").c_str());
   }
 };
 
@@ -1689,15 +1731,22 @@ void Service::run_job(const std::shared_ptr<Job>& job) {
             requeue(t, t.attempt-1, now+retry_delay(t, 1));
           } else {
             const unsigned attempt = t.attempt;
+            const auto range416 = classify_416(t);
+            if (range416 == Range416::changed) t.error = "HTTP 416: resource size or validator changed";
+            if (range416 == Range416::invalid) t.error = "HTTP 416: invalid requested byte range";
             log_failure(t, attempt);
+            if (range416 == Range416::invalid) { job->fail(describe(t)); break; }
             if (refused_connection(t)) windows[t.window].refuse(now);
-            if (job->request.adaptive && congested(t)) windows[t.window].shrink(now, t.retry_after);
+            if (job->request.adaptive) {
+              if (range416 == Range416::refused) windows[t.window].range_refused(now, t.retry_after);
+              else if (congested(t)) windows[t.window].shrink(now, t.retry_after);
+            }
             unsigned allowed_attempts = attempt_limit(t);
-            // Every range asked for lies inside the file, so a 416 is the server's mistake: AkiraBox answers
-            // one now and then and serves the same file on the next try.
-            if (t.status == 416 && job->ranged) allowed_attempts = 8;
+            if (range416 == Range416::refused || range416 == Range416::unknown) allowed_attempts = 8;
             if (forget_mirror(*job, t)) allowed_attempts = std::max(allowed_attempts, 4u);
-            else if (forget_redirect(*job, t, attempt)) allowed_attempts = std::max(allowed_attempts, 4u);
+            // Keep a valid CDN URL through transient refusals rather than re-resolving it on every 416.
+            else if ((range416 != Range416::refused || attempt >= 3) && forget_redirect(*job, t, attempt))
+              allowed_attempts = std::max(allowed_attempts, 4u);
             if (attempt >= allowed_attempts) { job->fail(describe(t)); break; }
             ++job->retries;
             requeue(t, attempt, now+retry_delay(t, attempt));

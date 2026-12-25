@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased - Enhanced HTTP 416 recovery
+
+- Classify an unsatisfied range using its exact source-relative bounds, expected file size and validators.
+- Reduce adaptive concurrency for in-bounds HTTP 416 refusals; hold growth for 20 quiet seconds.
+- Add range-offset diagnostics and local regression tests. No change to fixed concurrency or HTTP 5xx policy.
+- Treat invalid ranges as errors and reject changed file identity instead of applying congestion backoff.
+
 ## 1.1.9
 
 - The downloads and homebrew folders are opened to both the app and the background service,
