@@ -186,24 +186,31 @@ test('a busy FileKeeper gateway is asked for a new link instead of sending the p
     return html(form());
   });
   assert.equal((await f.resolve(`https://filekeeper.net/${code}`)).url, file + '2');
-  assert.deepEqual(f.waits, [5000, 5000, 5000]);
+  assert.deepEqual(f.waits, [5000, 60000, 5000]);
 });
 
-test('too many requests and a dropped connection are waited out, then named as they are', async () => {
-  let first = true;
-  const once = fixture((_, options) => {
-    if (first) { first = false; return {ok: false, status: 429, headers: {'retry-after': '20'}, text: async () => ''}; }
-    return options.method === 'HEAD' ? head : options.method === 'POST' ? redirect(file) : html(form());
-  });
-  assert.equal((await once.resolve(`https://filekeeper.net/${code}`)).url, file);
-  assert.deepEqual(once.waits, [20000, 5000]);
-  const always = fixture(() => ({ok: false, status: 429, headers: {}, text: async () => ''}));
-  await assert.rejects(always.resolve(`https://filekeeper.net/${code}`), {name: 'BrowserRequired'});
-  assert.deepEqual(always.waits, [5000, 15000, 30000]);
-  const full = fixture((url, options) => url.startsWith(file) ? {ok: false, status: 503, headers: {}} : options.method === 'POST' ? redirect(file) : html(form()));
-  await assert.rejects(full.resolve(`https://filekeeper.net/${code}`), error => error.name !== 'BrowserRequired' && /503/.test(error.message));
+test('rate limits are terminal and never open the browser or send another request', async () => {
+  const f = fixture(() => ({ok: false, status: 429, headers: {'retry-after': '20'}}));
+  await assert.rejects(f.resolve(`https://filekeeper.net/${code}`), error => error.status === 429 && error.retryAfterMs === 20000);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.waits, []);
+});
+
+test('transient provider failure is bounded and never opens a browser on exhaustion', async () => {
+  const full = fixture(() => ({ok: false, status: 503, headers: {}}));
+  await assert.rejects(full.resolve(`https://filekeeper.net/${code}`), error => error.name !== 'BrowserRequired' && error.status === 503);
+  assert.deepEqual(full.waits, [5000, 15000, 30000]);
+  assert.equal(full.calls.length, 4);
   const offline = fixture(() => { throw new Error('Could not resolve host'); });
-  await assert.rejects(offline.resolve(`https://filekeeper.net/${code}`), /Could not resolve host/);
+  await assert.rejects(offline.resolve(`https://filekeeper.net/${code}`), /Provider connection failed/);
+  assert.equal(offline.calls.length, 4);
+});
+
+test('Retry-After above the automatic wait budget does not get shortened', async () => {
+  const f = fixture(() => ({ok: false, status: 503, headers: {'retry-after': '120'}}));
+  await assert.rejects(f.resolve(`https://filekeeper.net/${code}`), error => error.status === 503 && error.retryAfterMs === 120000);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.waits, []);
 });
 
 test('cancelling while a busy server is waited out stops there', async () => {

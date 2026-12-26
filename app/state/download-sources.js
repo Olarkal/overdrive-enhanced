@@ -1,4 +1,5 @@
 import {createFreeHostResolver} from './free-host-download.js';
+import {sourceStatusError} from './source-status.js';
 
 // ../pub-game-store/native/state/download-sources.js
 // reconstructed from the esbuild bundle in eboot.bin
@@ -86,7 +87,8 @@ import {createFreeHostResolver} from './free-host-download.js';
       webURL(url);
       const response = await http.request(url, { maxBytes: 1024 * 1024, ...options });
       if (response.status === 404 || response.status === 410) throw new Error(`Source unavailable: HTTP ${response.status}. Choose another source.`);
-      if ([401, 403, 429].includes(response.status)) throw new BrowserRequired(url);
+      if ([429, 503].includes(response.status)) throw sourceStatusError(response);
+      if ([401, 403].includes(response.status)) throw new BrowserRequired(url);
       if (!response.ok && !(response.status >= 300 && response.status < 400)) throw new Error(`Provider HTTP ${response.status}.`);
       return response;
     }
@@ -114,7 +116,7 @@ import {createFreeHostResolver} from './free-host-download.js';
             followRedirects: false
           });
         } catch (error) {
-          if (signal?.aborted) throw error;
+          if (signal?.aborted || [429, 503].includes(error.status)) throw error;
           throw new BrowserRequired(url);
         }
         if ([301, 302, 303, 307, 308].includes(response.status)) {

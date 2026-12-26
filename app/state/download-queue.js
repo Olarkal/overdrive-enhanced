@@ -12,7 +12,7 @@ import { t } from '../i18n/core.js';
 import { archivePassword } from './archive-password.js';
 import { backgroundConnections, downloadConnections, freshRangeBytes } from './download-connections.js';
 import { BrowserRequired, archiveRefusal, cancellation, createSourceResolver, sourceKind, webURL } from './download-sources.js';
-import { LINK_PREFIX, captureAnchor, linkForLog, otherSourceLink, validateCapturedLink } from './browser-links.js';
+import { LINK_PREFIX, candidateKey, captureAnchor, linkForLog, otherSourceLink, validateCapturedLink } from './browser-links.js';
 import { readJSON } from './read-json.js';
 import { finishedHeaders, inspectHeaders, optionalHeaders } from './archive-headers.js';
 import { mountedImages, shadowRequest, within2 } from './shadowmount.js';
@@ -2314,6 +2314,9 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         job2.state = "awaiting-browser";
         job2.captureState = "failed";
         job2.captureError = error2.message;
+        // The console browser may still be in front of Overdrive. Notify once
+        // without including a signed URL, so the user knows to return.
+        try { notifications.show(t("downloads.notice.failed"), String(error2.message).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "the link").slice(0, 160)); } catch {}
         change();
         pump();
       }
@@ -2351,10 +2354,18 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         // restart resumes from the first pass's fingerprints, so the links that appeared since stay new.
         const deadline = Date.now() + LINK_CAPTURE_SECONDS * 1e3;
         const rejected = [];
+        const rejectedKeys = new Set();
+        let lastFailure = null, accessRefusals = 0;
+        const rejectCandidate = (url, error) => {
+          lastFailure = error;
+          if (rejected.length >= 9) throw error;
+          rejected.push(url);
+          rejectedKeys.add(candidateKey(url));
+        };
         let validated = null;
         while (!validated) {
           const seconds = Math.floor((deadline - Date.now()) / 1e3);
-          if (seconds < 5) throw new Error("Captured file failed validation or expired. Reopen the page and retry.");
+          if (seconds < 5) throw lastFailure || new Error("Captured file failed validation or expired. Reopen the page and retry.");
           const resume = rejected.length > 0;
           session.task = browserCapture.capture({ prefix: LINK_PREFIX, suffix: `/${anchor}`, timeoutSeconds: seconds, rejected, resume });
           if (!resume) {
@@ -2365,14 +2376,24 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           }
           job2.captureState = "capturing";
           change();
-          const result = await session.task.done;
+          let result;
+          try { result = await session.task.done; }
+          catch (error) {
+            if (lastFailure && /timeout|timed out|no (?:matching |file |new )?link/i.test(error.message)) throw lastFailure;
+            throw error;
+          }
           if (!current()) return;
+          // Some payloads expose the same candidate again (e.g. HTML-escaped
+          // versus decoded query separators). Do not issue another HTTP probe.
+          if (rejectedKeys.has(candidateKey(result.url))) {
+            console.log("[browser-capture] repeated rejected link; stopping", linkForLog(result.url));
+            throw lastFailure || new Error("The browser kept returning a rejected link. Close the page and retry.");
+          }
           job2.captureState = "validating";
           change();
           if (otherSourceLink(result.url, source2)) {
-            if (rejected.length >= 9) throw new Error("Captured link belongs to another source. Reopen the page and retry.");
             console.log("[browser-capture] passed over", linkForLog(result.url), "- another source's link, scanning on");
-            rejected.push(result.url);
+            rejectCandidate(result.url, new Error("Captured link belongs to another source. Reopen the page and retry."));
             continue;
           }
           console.log("[browser-capture] link captured:", linkForLog(result.url), "- validating one-byte range");
@@ -2385,9 +2406,10 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
                 found = await validateCapturedLink(http, result.url, { anchor, sizeBytes: catalogBytes, sourceUrl: job2.browserUrl }, session.cancel.signal);
                 break;
               } catch (error) {
-                if (!current() || !error.retryable || attempt >= 2 || Date.now() + 8000 >= deadline) throw error;
-                console.log("[browser-capture] gateway not ready; rechecking in eight seconds:", linkForLog(result.url));
-                await wait(8000);
+                const delay = Math.max(8000, error.retryAfterMs || 0);
+                if (!current() || !error.retryable || attempt >= 2 || Date.now() + delay >= deadline) throw error;
+                console.log("[browser-capture] gateway not ready; rechecking after", delay, "ms:", linkForLog(result.url));
+                await wait(delay);
                 if (!current()) return;
               }
             }
@@ -2396,9 +2418,13 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
             // part this source is.
             if (akiraPart) requirePart(akiraPart, found.filename);
           } catch (error2) {
-            if (!current() || rejected.length >= 9) throw error2;
+            if (!current()) throw error2;
+            // A rate limit or exhausted service-unavailable response is a reason
+            // to stop, not to keep asking the same provider for more candidates.
+            if ([429, 503].includes(error2.status)) throw error2;
+            if ([401, 403].includes(error2.status) && ++accessRefusals >= 3) throw error2;
             console.log("[browser-capture] refused", linkForLog(result.url), "and scanning on:", error2.message);
-            rejected.push(result.url);
+            rejectCandidate(result.url, error2);
             continue;
           }
           if (found.unbound) {
@@ -2407,8 +2433,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
             if (!current()) return;
             console.log("[browser-capture] player", accepted ? "accepted it" : "refused it");
             if (!accepted) {
-              if (rejected.length >= 9) throw new Error("None of the captured files was this game's. Reopen the page and retry.");
-              rejected.push(result.url);
+              rejectCandidate(result.url, new Error("None of the captured files was this game's. Reopen the page and retry."));
               continue;
             }
           }
@@ -2439,6 +2464,9 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         job2.state = "awaiting-browser";
         job2.captureState = "failed";
         job2.captureError = error2.message;
+        // The console browser may still be in front of Overdrive. Notify once
+        // without including a signed URL, so the user knows to return.
+        try { notifications.show(t("downloads.notice.failed"), String(error2.message).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "the link").slice(0, 160)); } catch {}
         change();
         pump();
       }

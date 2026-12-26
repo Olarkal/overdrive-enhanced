@@ -1,19 +1,19 @@
 // Resolve published free-download forms without opening the console browser.
 // No page scripts run here; human checks remain a browser operation.
+import {sourceStatusError} from "./source-status.js";
 export function createFreeHostResolver({http, webURL, absolute, attribute, BrowserRequired, pause}) {
   const redirects = [301, 302, 303, 307, 308];
   const textType = response => /html|json|xml|text\//i.test(response.headers?.['content-type'] || '');
-  // A server asking for a pause (too many requests, a full gateway) or a dropped connection is not a
-  // human check: the browser would meet the same answer. The form is asked again after a wait, and a
-  // new link works at once where the refused one is held for a minute (measured 2026-12-25).
-  const busyStatus = status => [408, 425, 429].includes(status) || status >= 500;
-  const RETRY_WAITS = [5, 15, 30];
+  // Transient failures may be retried, but server refusals and Retry-After
+  // remain authoritative. Never open a browser just because a server is busy.
+  const RETRY_WAITS_MS = [5000, 15000, 30000];
+  const MAX_RETRY_WAIT_MS = 60000;
   class Busy extends Error {
-    constructor(message, retryAfter = 0, own = false) {
-      super(message);
+    constructor(error) {
+      super(error.message);
       this.name = 'ProviderBusy';
-      this.retryAfter = retryAfter;
-      this.own = own;
+      this.status = error.status;
+      this.retryAfterMs = error.retryAfterMs || 0;
     }
   }
   const stopped = signal => { if (signal?.aborted) throw new Error('Cancelled.'); };
@@ -33,19 +33,15 @@ export function createFreeHostResolver({http, webURL, absolute, attribute, Brows
     try { response = await http.request(url, {maxBytes: 1024 * 1024, ...options, followRedirects: false}); }
     catch (error) {
       stopped(options.signal);
-      throw new Busy(error.message);
+      throw new Busy(new Error('Provider connection failed. Try again later.'));
     }
     stopped(options.signal);
+    const status = response.status;
+    if ([429, 404, 410].includes(status)) throw sourceStatusError(response);
+    const refusal = sourceStatusError(response);
+    if (refusal.retryable) throw new Busy(refusal);
+    if (status >= 500) throw refusal;
     if (options.method === 'HEAD') return response;
-    if ([404, 410].includes(response.status))
-      throw new Error(`Source unavailable: HTTP ${response.status}. Choose another source.`);
-    if (busyStatus(response.status)) {
-      // Only filekeeper.net's own 429 is a wait to respect in full: its gateways' Retry-After holds the
-      // refused link, not the next one.
-      const own = webURL(url).host === webURL(page).host;
-      throw new Busy(`Provider HTTP ${response.status}: its server is busy. Try again in a few minutes.`,
-        own ? Number(response.headers?.['retry-after']) || 0 : 0, own);
-    }
     if ([401, 403].includes(response.status)) throw new BrowserRequired(page);
     return response;
   }
@@ -55,7 +51,7 @@ export function createFreeHostResolver({http, webURL, absolute, attribute, Brows
     for (let count = 0; count <= 5; count++) {
       let response;
       try { response = await request(url, {method: 'HEAD', headers, signal}, page); }
-      catch (error) { if (!['BrowserRequired', 'ProviderBusy'].includes(error.name)) throw error; }
+      catch (error) { if (error.name !== 'BrowserRequired') throw error; }
       if (response && redirects.includes(response.status)) {
         if (!response.headers?.location) throw new BrowserRequired(page);
         url = absolute(response.headers.location, url);
@@ -147,15 +143,13 @@ export function createFreeHostResolver({http, webURL, absolute, attribute, Brows
       catch (error) {
         stopped(signal);
         if (error.name !== 'ProviderBusy') throw error;
-        if (attempt >= RETRY_WAITS.length) {
-          // The site's own page kept refusing the app: the browser may still be let in, and its
-          // capture is the way left. A full gateway or a dead connection would refuse it as well.
-          if (error.own) throw new BrowserRequired(page);
-          throw error;
-        }
-        const seconds = Math.min(60, Math.max(RETRY_WAITS[attempt], error.retryAfter));
-        console.log('[sources]', kind, '-', error.message, `asking again in ${seconds} s (${attempt + 1} of ${RETRY_WAITS.length})`);
-        await pause(seconds * 1000, signal);
+        if (attempt >= RETRY_WAITS_MS.length) throw error;
+        const delay = Math.max(RETRY_WAITS_MS[attempt], error.retryAfterMs);
+        // A long server-requested wait ends this attempt rather than shortening
+        // Retry-After or silently sending the user into the browser.
+        if (delay > MAX_RETRY_WAIT_MS) throw error;
+        console.log('[sources]', kind, '-', error.message, `retry in ${Math.ceil(delay / 1000)} s (${attempt + 1} of ${RETRY_WAITS_MS.length})`);
+        await pause(delay, signal);
         stopped(signal);
       }
     }

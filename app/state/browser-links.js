@@ -1,6 +1,7 @@
 // ../pub-game-store/native/state/browser-links.js
 
 import { webURL } from './download-sources.js';
+import { sourceStatusError } from './source-status.js';
 
   // A host whose check only the console browser can pass: the app arms a capture on the page's
   // own URL and takes the file link out of the browser once it appears. The link is the game's
@@ -105,8 +106,42 @@ import { webURL } from './download-sources.js';
       return false;
     }
   }
-  async function rangeProbe(http, url, signal, headers) {
+  // The PS5 system browser can navigate anywhere. The app must not automatically
+  // request a captured ad URL just because it contains a plausible title or extension.
+  // Limit automatic probes to the selected origin, existing provider domains and
+  // explicitly recognised file gateways. A user-entered direct URL is a separate flow.
+  function allowedCaptureTarget(url, sourceUrl) {
+    try {
+      const parsed = webURL(url);
+      const host = parsed.host;
+      if (!url.startsWith("https://") || parsed.origin !== `https://${host}` || url.includes("#")) return false;
+      const source = sourceUrl ? webURL(sourceUrl).host : "";
+      const family = hostFamily(host), selected = hostFamily(source);
+      if (source && host === source) return true;
+      if (source && !selected) return false;
+      if (family && selected) return family === selected;
+      return knownFileHost(host) ||
+        /^edge\d+\.fetchio\.cc$/.test(host) || /^tunnel\d+\.dlproxy\.uk$/.test(host) ||
+        /^a-[a-z0-9-]+\.1fichier\.com$/.test(host);
+    } catch {
+      return false;
+    }
+  }
+  function candidateKey(url) {
+    // Normalise only the escaped HTML separators. Never discard a signature:
+    // a newly signed link may be a different, valid candidate.
+    return plainLink(String(url));
+  }
+  function conflictingTitleId(name, anchor) {
+    return Boolean(anchor) && (decodedName(name).match(/(?:PPSA|CUSA)\d{5}(?!\d)/gi) || [])
+      .some(id => id.toLowerCase() !== anchor.toLowerCase());
+  }
+  async function rangeProbe(http, url, signal, headers, sourceUrl, anchor) {
     for (let redirects = 0; redirects <= 5; redirects++) {
+      if (!allowedCaptureTarget(url, sourceUrl))
+        throw new Error("Captured file redirected to an unrecognised host. Return to the selected source.");
+      if (conflictingTitleId(webURL(url).path.split("?")[0].split("/").pop() || "", anchor))
+        throw new Error("Captured file names a different game. Reopen the selected source.");
       const response = await http.request(url, {
         method: "GET",
         headers: { ...headers, Range: "bytes=0-0" },
@@ -160,11 +195,16 @@ import { webURL } from './download-sources.js';
   }
   async function validateCapturedLink(http, url, metadata, signal) {
     const link = currentLink(url);
+    if (!allowedCaptureTarget(link, metadata.sourceUrl))
+      throw new Error("Captured link is on an unrecognised host. Return to the selected source.");
     if (!matchingLink(link, metadata.anchor))
       throw new Error("Captured link does not name this game's file. Enter the final file link.");
+    const initialName = webURL(link).path.split("?")[0].split("/").pop() || "";
+    if (conflictingTitleId(initialName, metadata.anchor))
+      throw new Error("Captured file names a different game. Reopen the selected source.");
     // The file gateway may check the public page's Referer. Keep it on the subsequent download too.
     const headers = metadata.sourceUrl ? { Referer: webURL(metadata.sourceUrl).url } : undefined;
-    const { response, url: finalUrl } = await rangeProbe(http, link, signal, headers);
+    const { response, url: finalUrl } = await rangeProbe(http, link, signal, headers, metadata.sourceUrl, metadata.anchor);
     const ranged = response.status === 206;
     const range = /^bytes 0-0\/(\d+)$/i.exec(response.headers?.["content-range"] || "");
     const length = Number(response.headers?.["content-length"]);
@@ -184,20 +224,18 @@ import { webURL } from './download-sources.js';
         JSON.stringify({ status: response.status, type, length: Number.isFinite(length) ? length : null,
           range: response.headers?.["content-range"] || "", disposition: Boolean(response.headers?.["content-disposition"]),
           reason: failures.join("; ") }));
-      const error = new Error("Captured file failed validation or expired. Reopen the page and retry.");
-      error.retryable = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
-      throw error;
+      throw sourceStatusError(response);
     }
     // Bound to the game when its own name, or the one the server declares, carries the title id:
     // that outweighs the catalog's size, which is rounded on FileKeeper and the extracted game's on
     // some Datanodes sources (Black Myth Wukong: 168 GB for a
     // 90 GB archive). Only a file that names no game is held to that size, and one with no size to
     // compare could be any file the browser fetched, so the player confirms it before it downloads.
-    const urlName = webURL(link).path.split("?")[0].split("/").pop() || "";
+    const urlName = initialName;
+    const finalName = webURL(finalUrl).path.split("?")[0].split("/").pop() || "";
     const filename = dispositionName(response.headers?.["content-disposition"]) || (FILE_EXTENSIONS.test(urlName) ? decodedName(urlName) : "");
     const anchor = (metadata.anchor || "").toLowerCase();
-    const namedIds = `${decodedName(urlName)} ${filename}`.match(/(?:PPSA|CUSA)\d{5}(?!\d)/gi) || [];
-    if (anchor && namedIds.some(id => id.toLowerCase() !== anchor))
+    if ([urlName, finalName, filename].some(name => conflictingTitleId(name, anchor)))
       throw new Error("Captured file names a different game. Reopen the selected source.");
     const bound = Boolean(anchor) && [urlName, filename].some((name) => name.toLowerCase().includes(anchor));
     if (!bound && metadata.sizeBytes && (bytes + CATALOG_SLACK < metadata.sizeBytes || bytes > metadata.sizeBytes + CATALOG_SLACK))
@@ -205,4 +243,4 @@ import { webURL } from './download-sources.js';
     return { url: finalUrl, expectedBytes: bytes, filename, unbound: !bound && !metadata.sizeBytes, ...(headers ? { headers } : {}) };
   }
 
-export { LINK_PREFIX, captureAnchor, linkForLog, matchingLink, otherSourceLink, validateCapturedLink };
+export { LINK_PREFIX, candidateKey, captureAnchor, linkForLog, matchingLink, otherSourceLink, validateCapturedLink };

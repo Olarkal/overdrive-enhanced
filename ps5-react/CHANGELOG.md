@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.10 Enhanced (test 1)
+
+- Classify an unsatisfied range using its exact source-relative bounds, expected file size and validators.
+- Reduce adaptive concurrency for in-bounds HTTP 416 refusals; hold growth for 20 quiet seconds.
+- Add range-offset diagnostics and local regression tests. No change to fixed concurrency or HTTP 5xx policy.
+- Treat invalid ranges as errors and reject changed file identity instead of applying congestion backoff.
+- Keep the Enhanced browser-capture validation and redacted source errors.
+- Retain FW 14.23 compatibility inherited from upstream; this build requires console validation.
+- Respect server Retry-After and stop on HTTP 429; retry transient failures within bounded limits.
+
 ## 1.1.10
 
 - FileKeeper is available again. When its server is busy, or answers too many requests, the app waits

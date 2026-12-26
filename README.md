@@ -1,3 +1,13 @@
+## Overdrive Enhanced 1.1.10 — test 1
+
+This fork carries the Enhanced HTTP 416 recovery and safer source handling onto
+upstream 1.1.10, including its FileKeeper source selection and catalog changes.
+Firmware support through 14.23 is inherited from upstream; the previous Enhanced
+build was tested on a console. This 1.1.10 build still needs hardware validation.
+See [the new test notes](docs/enhanced-1.1.10.md) and the
+[network notes](docs/enhanced-network.md). Test builds are manual CI artifacts.
+The upstream catalog workflow stays disabled on the fork.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/logo-dark.svg">
