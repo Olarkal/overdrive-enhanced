@@ -1,3 +1,11 @@
+## Overdrive Enhanced 1.2.1 — test 1
+
+Based on upstream 1.2.1 with Enhanced range-refusal recovery, bounded browser capture
+validation and privacy-safe error reporting. PS5 browser is the default; the built-in
+browser is opt-in and must be tested on FW 14.23. Firmware support is inherited from
+upstream; this test image is not hardware validated. See [test notes](docs/enhanced-1.2.1.md).
+Manual CI artifacts only. Updates check this fork rather than upstream.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/logo-dark.svg">

@@ -133,13 +133,15 @@ int main(void) {
   const pid_t pid = (pid_t)strtol(pid_text, NULL, 10);
   if (pid <= 1 || !alive(pid)) return fail("app");
 
-  char own[96], console[96], starting[96], failed[96];
+  char own[96], console[96], enabled[96], starting[96], failed[96];
   snprintf(own, sizeof own, "/data/ps5-react/%s/browser", title);
   snprintf(console, sizeof console, "/data/ps5-react/%s/browser/console", title);
+  snprintf(enabled, sizeof enabled, "/data/ps5-react/%s/browser/enhanced-enabled", title);
   snprintf(starting, sizeof starting, "/data/ps5-react/%s/browser/starting", title);
   snprintf(failed, sizeof failed, "/data/ps5-react/%s/browser/failed", title);
   struct stat info;
-  if (!stat(console, &info)) return !answer("off");
+  // Enhanced: opt in from Settings before mounting or loading WebKit.
+  if (!stat(console, &info) || stat(enabled, &info)) return !answer("off");
   if (!stat(failed, &info)) return answer("guard");
   // Left behind by a start that never reached its first screen: that must not happen twice.
   if (!stat(starting, &info)) {

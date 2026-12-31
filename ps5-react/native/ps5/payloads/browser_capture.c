@@ -112,7 +112,9 @@ int main(void) {
   int found = 0;
   for (const time_t look = now() + 2; connected() && now() < look; usleep(100000))
     if ((found = probe_target_find(&target))) break;
-  if (found < 0) return fail("The browser could not be identified safely. Reopen the page and retry.");
+  if (found < 0) return fail(found == -2
+    ? "Browser identity ambiguous (multiple network processes). Close the browser and retry."
+    : "Browser process query failed. Close the browser and retry.");
   char armed[96];
   if (resume) snprintf(armed, sizeof armed, "resumed with %zu known links", known);
   else if (found == 1) {
@@ -143,7 +145,10 @@ int main(void) {
     if (found < 0) break;
     if (!found) usleep(100000);
   }
-  if (found != 1) return fail("The browser could not be identified safely. Reopen the page and retry.");
+  if (found != 1) return fail(found == -2
+    ? "Browser identity ambiguous (multiple network processes). Close the browser and retry."
+    : found < 0 ? "Browser process query failed. Close the browser and retry."
+    : "Browser process did not appear before the capture ended. Reopen the page and retry.");
   while (active(&target) && reader.remaining) {
     result = probe_target_scan(&target, &reader, prefix);
     if (result == PROBE_FOUND && active(&target)) {

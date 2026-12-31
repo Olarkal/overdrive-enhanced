@@ -20,7 +20,7 @@ export function createDispatcher({queue,listGames,getGame,editionsOf=game=>[game
       written:j.written||j.progress?.written||0,total:j.total||j.progress?.total||0,
       speed:j.bytesPerSecond||j.progress?.bytesPerSecond||0,
       ...(j.preparing&&['resolving','connecting'].includes(j.state)?{preparing:{service:j.preparing.service,percent:j.preparing.progress*100}}:{}),
-      needsBrowser:j.state==='awaiting-browser',captureState:j.captureState,streamed:j.state==='installed'&&j.streamed===true,link:linkOf(j),
+      needsBrowser:j.state==='awaiting-browser',captureState:j.captureState,error:j.error,captureError:j.captureError,streamed:j.state==='installed'&&j.streamed===true,link:linkOf(j),
       needsConfirmation:j.captureState==='confirm',capturedFile:j.captureFile}))});
   async function execute(value) {
     const {method,args:a}=command(value);

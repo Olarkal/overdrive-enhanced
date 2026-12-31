@@ -16,25 +16,30 @@ async function load({ saved, files = [], engine = { state: 'ready' } } = {}) {
   return { ...await import(`./browser-mode.js?${++count}`), there };
 }
 
-test("the browser inside Overdrive is the default, and an engine that is not up leaves the PS5's", async () => {
+test("the console browser is the Enhanced default; the embedded engine is opt-in", async () => {
   const fresh = await load();
-  assert.equal(fresh.browserMode(), 'builtin');
-  assert.equal(fresh.builtInBrowser(), true);
-  assert.deepEqual([...fresh.there], []);
-  assert.equal((await load({ engine: { state: 'failed', detail: 'loader' } })).builtInBrowser(), false);
+  assert.equal(fresh.browserMode(), 'console');
+  assert.equal(fresh.builtInBrowser(), false);
+  assert.deepEqual([...fresh.there], ['/t/browser/console']);
+  const chosen = await load({saved: 'builtin'});
+  assert.equal(chosen.builtInBrowser(), true);
+  assert.deepEqual([...chosen.there], ['/t/browser/enhanced-enabled']);
+  assert.equal((await load({saved: 'builtin', engine: {state: 'failed', detail: 'loader'}})).builtInBrowser(), false);
 });
 
-test("choosing the PS5's browser leaves the start a file, and choosing back takes it away", async () => {
-  const app = await load({ files: ['/t/browser/failed'] });
-  assert.ok(app.there.has('/t/browser/failed'), 'a failed engine stays off by itself');
+test("changing mode synchronizes markers; explicit opt-in clears the crash guard", async () => {
+  const app = await load({saved: 'builtin', files: ['/t/browser/failed']});
+  assert.ok(app.there.has('/t/browser/failed'));
   app.setBrowserMode('console');
-  assert.equal(app.builtInBrowser(), false);
   assert.ok(app.there.has('/t/browser/console'));
+  assert.ok(!app.there.has('/t/browser/enhanced-enabled'));
   app.setBrowserMode('builtin');
-  assert.deepEqual([...app.there], []);
+  assert.deepEqual([...app.there], ['/t/browser/enhanced-enabled']);
 });
 
-test('the file follows the saved setting', async () => {
-  assert.ok((await load({ saved: 'console' })).there.has('/t/browser/console'));
-  assert.equal((await load({ files: ['/t/browser/console'] })).there.size, 0);
+test('migration keeps the crash guard and clears inconsistent markers', async () => {
+  const normal = await load({files: ['/t/browser/enhanced-enabled']});
+  assert.deepEqual([...normal.there], ['/t/browser/console']);
+  const optIn = await load({saved: 'builtin', files: ['/t/browser/console', '/t/browser/failed']});
+  assert.deepEqual([...optIn.there].sort(), ['/t/browser/enhanced-enabled','/t/browser/failed']);
 });

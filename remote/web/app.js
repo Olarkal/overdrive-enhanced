@@ -77,11 +77,16 @@ function renderJobs(){
     const action=(label,method,args={id:job.id})=>{const b=element('button',label,'secondary');b.disabled=!online;b.addEventListener('click',()=>busy(b,()=>command(method,args)));actions.append(b);};
     if(['paused','failed','cancelled'].includes(job.state))action('Resume','downloads.resume');
     if(['queued','resolving','connecting','downloading','extracting','verifying'].includes(job.state))action('Pause','downloads.pause');
+    if(job.error||job.captureError)card.append(element('p',job.captureError||job.error,'muted'));
     if(job.needsBrowser)action('Open verification on PS5','downloads.openBrowser');
     if(job.needsConfirmation){card.append(element('p','Captured file: '+(job.capturedFile?.name||'Unknown filename')+' · '+bytes(job.capturedFile?.bytes||0)));action('Accept captured file','downloads.confirmCapturedFile',{id:job.id,accepted:true});action('Keep looking','downloads.confirmCapturedFile',{id:job.id,accepted:false});}
     if(job.needsBrowser){
-      const input=element('input');input.type='url';input.placeholder='Paste the direct HTTPS link';input.setAttribute('aria-label','Direct link for '+job.title);
-      const send=element('button','Use link','secondary');send.addEventListener('click',()=>busy(send,()=>command('downloads.continueWithURL',{id:job.id,url:input.value})));card.append(input);actions.append(send);
+      const input=element('input');input.type='url';input.required=true;input.maxLength=8192;input.placeholder='Paste the direct HTTPS link';input.setAttribute('aria-label','Direct link for '+job.title);
+      const send=element('button','Use link','secondary');send.disabled=!online;send.addEventListener('click',()=>{
+        if(!online||!input.reportValidity())return;
+        if(!/^https:\/\//i.test(input.value.trim())){message('Paste a direct HTTPS download link.');return;}
+        void busy(send,async()=>{await command('downloads.continueWithURL',{id:job.id,url:input.value.trim()});send.blur();});
+      });card.append(input);actions.append(send);
     }
     if(!['installed','downloaded','file-downloaded','extracted','installer-required','extraction-required','removing'].includes(job.state)){
       const cancel=element('button','Cancel download','secondary');cancel.addEventListener('click',()=>{if(confirm('Cancel this download and remove its unfinished files?'))void busy(cancel,()=>command('downloads.cancel',{id:job.id}));});actions.append(cancel);

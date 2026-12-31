@@ -771,7 +771,7 @@ void prepare() {
     return;
   }
   profile.version = version.version;
-  // This browser is the default; choosing the PS5's leaves a file in the title's folder, which some
+  // Enhanced opts into this browser from Settings; choosing the PS5's leaves a file in the title's folder, which some
   // consoles show inside the sandbox and others do not: there the payload, which sees it always, answers.
   struct stat info;
   char console[96];

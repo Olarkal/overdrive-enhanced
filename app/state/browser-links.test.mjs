@@ -120,3 +120,49 @@ test('redirect probes keep the Referer and validate only the final binary respon
   assert.equal(result.url, gateway, 'download the validated final URL when custom headers disable automatic redirects');
   assert.equal(result.expectedBytes, 5000000);
 });
+
+test('a random captured origin is not contacted even when it names the selected file', async () => {
+  let requests = 0;
+  await assert.rejects(validateCapturedLink({request: async () => {requests++; return response();}},
+    'https://unrelated.example/PPSA02632.7z', metadata), /unrecognised host/);
+  assert.equal(requests, 0);
+});
+
+test('redirects to unrecognised origins are refused before the follow-up network request', async () => {
+  let requests = 0;
+  await assert.rejects(validateCapturedLink({request: async () => {
+    requests++; return {status: 302, headers: {location: 'https://unrelated.example/PPSA02632.7z'}};
+  }}, file, metadata), /unrecognised host/);
+  assert.equal(requests, 1);
+});
+
+test('an explicitly different title in a captured URL or redirect is refused without probing it', async () => {
+  let requests = 0;
+  await assert.rejects(validateCapturedLink({request: async () => {requests++;return response();}},
+    file.replace('PPSA02632', 'PPSA00001'), metadata), /different game/);
+  assert.equal(requests, 0);
+  await assert.rejects(validateCapturedLink({request: async () => {
+    requests++;return {status: 302,headers:{location:file.replace('PPSA02632','PPSA00001')}};
+  }}, file, metadata), /different game/);
+  assert.equal(requests, 1);
+});
+
+test('HTTP 429 and 503 expose actual status before starting a transfer', async () => {
+  for (const status of [429,503]) {
+    await assert.rejects(validateCapturedLink({request:async()=>({status,ok:false,
+      headers:{'retry-after':'60'}, text:async()=>''})}, file, metadata), error =>
+      error.status===status && error.retryable===(status===503) && error.retryAfterMs===60000 &&
+      error.message.includes('HTTP '+status));
+  }
+});
+
+test('a direct source refusal stays a refusal; explicit browser-only sources never get probed', async () => {
+  for (const status of [429,503]) {
+    let requests = 0;
+    const resolver = createSourceResolver({http:{request: async()=>{requests++;return {ok:false,status,headers:{},text:async()=>''};}}});
+    await assert.rejects(resolver.resolve({url:'https://akirabox.com/download/abc123def456'}),error=>error.status===status && error.name!=='BrowserRequired');
+    assert.equal(requests,1);
+    await assert.rejects(resolver.resolve({url:'https://vikingfile.com/f/Ab01234567'}),error=>error.name==='BrowserRequired');
+    assert.equal(requests,1);
+  }
+});

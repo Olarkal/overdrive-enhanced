@@ -1,5 +1,12 @@
 # Changelog
 
+## Enhanced 1.2.1 — test 1
+
+- Port Enhanced HTTP 416 classification and bounded adaptive recovery without replacing upstream 429 cooldown or partial-range recovery.
+- Default to the console browser; embedded WebKit requires explicit opt-in and restart.
+- Report browser identification failures without relaxing the process identity guard.
+- Check updates on the Enhanced fork; no claim of hardware validation.
+
 ## Unreleased - 1.2.1
 
 - When FileKeeper's quota runs out (HTTP 429), the download waits as long as it asks, ten minutes as a

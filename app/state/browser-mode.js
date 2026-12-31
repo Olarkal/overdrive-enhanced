@@ -3,23 +3,28 @@ import { titleDir } from './state-dir.js';
 import { FileSystem, WebBrowser } from '@ps5-react/core';
 
   // Which browser a source's check opens in: a page inside Overdrive (the console's WebKit drawn by
-  // the app), which is the default since 1.2.0, or the PS5's own, with the capture that reads the link
+  // the app), which is opt-in in Enhanced, or the PS5's own, with the capture that reads the link
   // out of it. The engine of the first one can only load while Overdrive starts, so choosing the PS5's
   // leaves a file the start can read (native/ps5/web_browser.cpp), and it counts from the next opening.
   // Whenever that engine is not up, the PS5's browser is used.
-  var MODES = ["builtin", "console"];
+  var MODES = ["console", "builtin"];
   var choice = savedChoice("browser", MODES);
   var browserMode = choice.get;
   var useBrowserMode = choice.use;
   var folder = () => `${titleDir()}/browser`;
   var consoleMark = () => `${folder()}/console`;
+  var enabledMark = () => `${folder()}/enhanced-enabled`;
   function mark(mode) {
     try {
+      FileSystem.mkdir(folder(), { recursive: true });
       if (mode === "console") {
-        FileSystem.mkdir(folder(), { recursive: true });
+        if (FileSystem.exists(enabledMark())) FileSystem.remove(enabledMark());
         FileSystem.writeFile(consoleMark(), "1", { sync: true });
-      } else for (const name of ["console", "failed", "starting"])
-        if (FileSystem.exists(`${folder()}/${name}`)) FileSystem.remove(`${folder()}/${name}`);
+      } else {
+        for (const name of ["console", "failed", "starting"])
+          if (FileSystem.exists(`${folder()}/${name}`)) FileSystem.remove(`${folder()}/${name}`);
+        FileSystem.writeFile(enabledMark(), "1", { sync: true });
+      }
     } catch (error) {
       console.log(`[browser] choice not left for the next start: ${error.message}`);
     }
@@ -27,8 +32,13 @@ import { FileSystem, WebBrowser } from '@ps5-react/core';
   // The file follows the setting when one of the two was lost. An engine that failed stays off: only
   // the player's choice clears that.
   try {
-    if (browserMode() === "console" && !FileSystem.exists(consoleMark())) mark("console");
-    else if (browserMode() === "builtin" && FileSystem.exists(consoleMark())) FileSystem.remove(consoleMark());
+    if (browserMode() === "console" && (!FileSystem.exists(consoleMark()) || FileSystem.exists(enabledMark()))) mark("console");
+    else if (browserMode() === "builtin") {
+      // Synchronize without clearing the crash guard. Only an explicit selection retries a failed engine.
+      FileSystem.mkdir(folder(), { recursive: true });
+      if (FileSystem.exists(consoleMark())) FileSystem.remove(consoleMark());
+      if (!FileSystem.exists(enabledMark())) FileSystem.writeFile(enabledMark(), "1", { sync: true });
+    }
   } catch (error) {
     console.log(`[browser] choice not checked: ${error.message}`);
   }

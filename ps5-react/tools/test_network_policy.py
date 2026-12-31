@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the exact host policy used by the native range scheduler without network access."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,60 @@ int main() {
     job->request.url = url;
     assert(network::attempt_limit(transfer) == 8);
   }
+
+  network::Transfer t;
+  t.job = std::make_shared<network::Job>(network::Request{}, 1);
+  t.job->ranged = true;
+  t.job->total = 33906017287ULL;
+  t.status = 416;
+  t.begin = 5ULL*1024*1024*1024;
+  t.requested = 4*1024*1024;
+  t.response_headers.emplace_back("content-range", "bytes */33906017287");
+  using R = network::Range416;
+  assert(network::classify_416(t) == R::refused);
+  t.response_headers[0].second = "bytes */33906017288";
+  assert(network::classify_416(t) == R::changed);
+  t.response_headers[0].second = "bytes */bad";
+  assert(network::classify_416(t) == R::unknown);
+  t.begin = t.job->total;
+  assert(network::classify_416(t) == R::invalid);
+  t.begin = t.job->total-1;
+  assert(network::classify_416(t) == R::invalid);
+  t.requested = 1;
+  t.response_headers[0].second = "bytes */33906017287";
+  assert(network::classify_416(t) == R::refused);
+  t.job->etag = "original"; t.etag = "changed";
+  assert(network::classify_416(t) == R::changed);
+  t.etag.clear(); t.job->etag.clear();
+  t.job->sources.emplace_back();
+  auto& source = t.job->sources.back();
+  source.ranged = true;
+  source.piece.offset = 1000; source.piece.size = 500;
+  t.begin = 1499;
+  t.response_headers[0].second = "bytes */500";
+  assert(network::classify_416(t) == R::refused);
+  t.begin = 999;
+  assert(network::classify_416(t) == R::invalid);
+  source.ranged = false;
+  assert(network::classify_416(t) == R::none);
+
+  network::Window w{"local.test", 10};
+  const auto now = network::Clock::now();
+  w.in_flight = 9;
+  w.range_refused(now, 0);
+  assert(w.allowed == 5);
+  w.range_refused(now+std::chrono::seconds(1), 0);
+  assert(w.allowed == 5);
+  w.in_flight = 4;
+  w.range_refused(now+std::chrono::seconds(3), 4);
+  assert(w.allowed == 2);
+  assert(!w.open(now+std::chrono::seconds(6)));
+  w.in_flight = 2;
+  w.grow(now+std::chrono::seconds(22), 10);
+  assert(w.allowed == 2);
+  w.grow(now+std::chrono::seconds(23), 10);
+  assert(w.allowed == 3);
+
 }
 '''
 
@@ -51,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="ps5-react-network-policy-") as tmp:
     source, binary = Path(tmp) / "policy.cpp", Path(tmp) / "policy"
     source.write_text(SOURCE)
     for mode in [[], ["-DPS5_REACT_HEADLESS=1"]]:
-        subprocess.run(["clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", *mode,
+        subprocess.run([os.environ.get("CXX", "clang++"), "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", *mode,
                         "-I", str(ROOT / "native/shared"), str(source),
                         str(ROOT / "tools/tests/network_test_platform.cpp"),
                         "-lcurl", *([] if sys.platform == "darwin" else ["-lcrypto"]), "-o", str(binary)], check=True)
