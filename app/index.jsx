@@ -41,7 +41,7 @@ import { BUILD } from './build.js';
   }
   // Which build wrote this session of app.log: a draft rebuilt with the same version is otherwise
   // indistinguishable from the one before it.
-  console.log(`[overdrive] version ${VERSION} Enhanced test1 build ${BUILD.commit}${BUILD.built ? ` ${BUILD.built}` : ""}`);
+  console.log(`[overdrive] version ${VERSION} Enhanced test2-diag build ${BUILD.commit}${BUILD.built ? ` ${BUILD.built}` : ""}`);
   // The same files at another cluster size make an image of another size, so what app.log says about
   // the image is how a console test tells two drafts of one version apart. The free space is the
   // image's own slack, and the app reads its catalog files from this volume.

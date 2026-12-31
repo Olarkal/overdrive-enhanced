@@ -136,10 +136,17 @@ import { sourceStatusError } from './source-status.js';
     return Boolean(anchor) && (decodedName(name).match(/(?:PPSA|CUSA)\d{5}(?!\d)/gi) || [])
       .some(id => id.toLowerCase() !== anchor.toLowerCase());
   }
+  // Hostnames only: never include URL paths, query parameters, signatures or cookies
+  // in redirect diagnostics. No follow-up request is made to an unapproved origin.
+  function redirectHost(url) {
+    try { return webURL(url).host.slice(0, 253); }
+    catch { return "<invalid host>"; }
+  }
   async function rangeProbe(http, url, signal, headers, sourceUrl, anchor) {
+    let previousHost = redirectHost(url), previousStatus = 0;
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (!allowedCaptureTarget(url, sourceUrl))
-        throw new Error("Captured file redirected to an unrecognised host. Return to the selected source.");
+        throw new Error(`Captured file redirected to an unrecognised host (${previousHost} -> ${redirectHost(url)}; HTTP ${previousStatus}). Return to the selected source.`);
       if (conflictingTitleId(webURL(url).path.split("?")[0].split("/").pop() || "", anchor))
         throw new Error("Captured file names a different game. Reopen the selected source.");
       const response = await http.request(url, {
@@ -152,6 +159,8 @@ import { sourceStatusError } from './source-status.js';
       if (![301, 302, 303, 307, 308].includes(response.status)) return { response, url };
       const location2 = response.headers?.location;
       if (!location2 || redirects === 5) throw new Error("Captured file exceeded its redirect limit.");
+      previousHost = redirectHost(url);
+      previousStatus = response.status;
       if (location2.startsWith('//')) url = 'https:' + location2;
       else if (location2.startsWith('/')) url = webURL(url).origin + location2;
       else if (location2.startsWith('?')) url = url.split(/[?#]/)[0] + location2;

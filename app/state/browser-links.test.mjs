@@ -131,8 +131,13 @@ test('a random captured origin is not contacted even when it names the selected 
 test('redirects to unrecognised origins are refused before the follow-up network request', async () => {
   let requests = 0;
   await assert.rejects(validateCapturedLink({request: async () => {
-    requests++; return {status: 302, headers: {location: 'https://unrelated.example/PPSA02632.7z'}};
-  }}, file, metadata), /unrecognised host/);
+    requests++; return {status: 302, headers: {location: 'https://unrelated.example/private-path/PPSA02632.7z?signature=secret-fixture'}};
+  }}, file, metadata), error => {
+    assert.match(error.message, /unrecognised host/);
+    assert.match(error.message, /akirabox\.com -> unrelated\.example; HTTP 302/);
+    assert.doesNotMatch(error.message, /private-path|secret-fixture|signature=/);
+    return true;
+  });
   assert.equal(requests, 1);
 });
 
